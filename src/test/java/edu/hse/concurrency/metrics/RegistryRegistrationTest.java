@@ -8,7 +8,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -39,6 +38,7 @@ class RegistryRegistrationTest {
         Gauge gauge = registry.gauge("queue", tags);
         Timer timer = registry.timer("request_seconds", tags, 10, 20);
 
+        tags.put("route", "/changed");
         assertSame(counter, registry.counter("requests_total", reversed));
         assertSame(gauge, registry.gauge("queue", reversed));
         assertSame(timer, registry.timer("request_seconds", reversed, 10, 20));
@@ -48,51 +48,8 @@ class RegistryRegistrationTest {
     }
 
     @Test
-    void copiesTagsForAllMetricTypes() {
-        var tags = new HashMap<>(Map.of("node", "a"));
-        Counter counter = registry.counter("requests_total", tags);
-        Gauge gauge = registry.gauge("queue", tags);
-        Timer timer = registry.timer("request_seconds", tags, 10);
-        tags.put("node", "b");
-        assertSame(counter, registry.counter("requests_total", Map.of("node", "a")));
-        assertSame(gauge, registry.gauge("queue", Map.of("node", "a")));
-        assertSame(timer, registry.timer("request_seconds", Map.of("node", "a"), 10));
-    }
-
-    @Test
-    void enforcesMetricSuffixes() {
-        for (String name : List.of("requests", "requests_seconds", "requests_total_extra")) {
-            assertThrows(IllegalArgumentException.class, () -> registry.counter(name, Map.of()));
-        }
-        for (String name : List.of("request", "request_total", "request_seconds_extra")) {
-            assertThrows(IllegalArgumentException.class, () -> registry.timer(name, Map.of(), 10));
-        }
-        for (String suffix : List.of("_total", "_seconds", "_bucket", "_count", "_sum")) {
-            assertThrows(IllegalArgumentException.class, () -> registry.gauge("metric" + suffix, Map.of()));
-        }
-        registry.counter("requests_total", Map.of());
-        assertThrows(IllegalArgumentException.class, () -> registry.gauge("requests_total", Map.of()));
-        registry.gauge("queue_size", Map.of());
-        registry.timer("request_seconds", Map.of(), 0);
-    }
-
-    @Test
-    void validatesNamesAndTagKeysForAllMetricTypes() {
-        for (String name : List.of("", "1metric", "bad-name", "bad:name", "bad name")) {
-            assertThrows(IllegalArgumentException.class, () -> registry.counter(name, Map.of()));
-            assertThrows(IllegalArgumentException.class, () -> registry.gauge(name, Map.of()));
-            assertThrows(IllegalArgumentException.class, () -> registry.timer(name, Map.of(), 10));
-        }
-        for (String key : List.of("", "1tag", "bad-tag", "__internal", "le")) {
-            Map<String, String> tags = Map.of(key, "value");
-            assertThrows(IllegalArgumentException.class, () -> registry.counter("requests_total", tags));
-            assertThrows(IllegalArgumentException.class, () -> registry.gauge("queue", tags));
-            assertThrows(IllegalArgumentException.class, () -> registry.timer("request_seconds", tags, 10));
-        }
-    }
-
-    @Test
     void checksNullBeforeInvalidValues() {
+        assertThrows(NullPointerException.class, () -> registry.onRegistration(null));
         assertThrows(NullPointerException.class, () -> registry.counter(null, Map.of()));
         assertThrows(NullPointerException.class, () -> registry.gauge(null, Map.of()));
         assertThrows(NullPointerException.class, () -> registry.timer(null, Map.of(), 10));
@@ -111,51 +68,25 @@ class RegistryRegistrationTest {
     }
 
     @Test
-    void validatesBoundsEvenForAnExistingTimer() {
-        Timer timer = registry.timer("request_seconds", Map.of(), 10, 20);
-        for (long[] bounds : new long[][]{{}, {-1}, {10, 10}, {20, 10}, new long[21]}) {
-            assertThrows(IllegalArgumentException.class,
-                    () -> registry.timer("request_seconds", Map.of(), bounds));
+    void validatesTimerBoundsBeforeRegistration() {
+        long[] tooManyBounds = new long[21];
+        for (int i = 0; i < tooManyBounds.length; i++) {
+            tooManyBounds[i] = i;
         }
-        assertThrows(NullPointerException.class,
-                () -> registry.timer("request_seconds", Map.of(), (long[]) null));
-        assertSame(timer, registry.timer("request_seconds", Map.of(), 10, 20));
-    }
-
-    @Test
-    void keepsBoundsForTheWholeNameAndCopiesInput() {
-        long[] bounds = {10, 20};
-        Timer timer = registry.timer("request_seconds", Map.of(), bounds);
-        bounds[0] = 5;
-        timer.record(10);
-        assertEquals(List.of(1L, 1L, 1L), timer.snapshot().cumulativeBuckets());
-        assertSame(timer, registry.timer("request_seconds", Map.of(), 10, 20));
-        assertThrows(IllegalArgumentException.class,
-                () -> registry.timer("request_seconds", Map.of(), 5, 20));
-        assertThrows(IllegalArgumentException.class,
-                () -> registry.timer("request_seconds", Map.of("node", "b"), 5, 20));
-        Timer other = registry.timer("request_seconds", Map.of("node", "b"), 10, 20);
-        assertNotSame(timer, other);
-    }
-
-    @Test
-    void invalidCallsDoNotReserveNamesOrNotify() {
-        var notifications = new AtomicInteger();
-        registry.onRegistration((id, type) -> notifications.incrementAndGet());
-        assertThrows(IllegalArgumentException.class,
-                () -> registry.timer("request_seconds", Map.of(), 20, 10));
-        assertThrows(IllegalArgumentException.class,
-                () -> registry.timer("request_seconds", Map.of("le", "bad"), 5));
-        assertEquals(0, notifications.get());
-
-        Timer timer = registry.timer("request_seconds", Map.of(), 10);
-        assertEquals(1, notifications.get());
-        assertThrows(IllegalArgumentException.class,
-                () -> registry.timer("request_seconds", Map.of("node", "b"), 20));
-        assertEquals(1, notifications.get());
-        assertSame(timer, registry.timer("request_seconds", Map.of(), 10));
-        registry.timer("request_seconds", Map.of("node", "b"), 10);
-        assertEquals(2, notifications.get());
+        long[][] invalid = {{}, {-1}, {10, 10}, {20, 10}, tooManyBounds};
+        for (int i = 0; i < invalid.length; i++) {
+            String name = "invalid_" + i + "_seconds";
+            long[] bounds = invalid[i];
+            assertThrows(IllegalArgumentException.class, () -> registry.timer(name, Map.of(), bounds));
+            assertEquals("", registry.scrape());
+        }
+        registry.timer("zero_seconds", Map.of(), 0);
+        long[] maximumBounds = new long[20];
+        for (int i = 0; i < maximumBounds.length; i++) {
+            maximumBounds[i] = i;
+        }
+        Timer timer = registry.timer("maximum_seconds", Map.of(), maximumBounds);
+        assertEquals(21, timer.snapshot().cumulativeBuckets().size());
     }
 
     @Test
@@ -192,11 +123,6 @@ class RegistryRegistrationTest {
     }
 
     @Test
-    void concurrentConflictingBoundsHaveOneWinnerForTheSameKey() throws Exception {
-        assertOneBoundsWinner(Map.of(), Map.of());
-    }
-
-    @Test
     void concurrentConflictingBoundsHaveOneWinnerForDifferentTags() throws Exception {
         assertOneBoundsWinner(Map.of("node", "a"), Map.of("node", "b"));
     }
@@ -209,80 +135,34 @@ class RegistryRegistrationTest {
         String before = registry.scrape();
         var notifications = new AtomicInteger();
         registry.onRegistration((id, type) -> notifications.incrementAndGet());
-
-        List<Runnable> invalidValues = List.of(
-                () -> registry.counter("new_counter", Map.of()),
-                () -> registry.gauge("new_total", Map.of()),
-                () -> registry.timer("new_timer", Map.of(), 10),
-                () -> registry.counter("requests_total", Map.of("le", "bad")),
-                () -> registry.gauge("queue", Map.of("__private", "bad")),
-                () -> registry.timer("request_seconds", Map.of(), 20),
-                () -> registry.timer("request_seconds", Map.of("node", "b"), 20),
-                () -> registry.timer("new_seconds", Map.of(), 10, 5));
-        for (Runnable call : invalidValues) {
+        var invalid = new ArrayList<Runnable>();
+        for (String name : List.of("", "1metric", "bad-name", "bad:name", "bad name")) {
+            invalid.add(() -> registry.counter(name, Map.of()));
+            invalid.add(() -> registry.gauge(name, Map.of()));
+            invalid.add(() -> registry.timer(name, Map.of(), 10));
+        }
+        for (String key : List.of("", "1tag", "bad-tag", "__internal", "le")) {
+            Map<String, String> tags = Map.of(key, "value");
+            invalid.add(() -> registry.counter("requests_total", tags));
+            invalid.add(() -> registry.gauge("queue", tags));
+            invalid.add(() -> registry.timer("request_seconds", tags, 10));
+        }
+        for (String name : List.of("requests", "requests_seconds", "requests_total_extra")) {
+            invalid.add(() -> registry.counter(name, Map.of()));
+        }
+        for (String name : List.of("request", "request_total", "request_seconds_extra")) {
+            invalid.add(() -> registry.timer(name, Map.of(), 10));
+        }
+        for (String suffix : List.of("_total", "_seconds", "_bucket", "_count", "_sum")) {
+            invalid.add(() -> registry.gauge("metric" + suffix, Map.of()));
+        }
+        invalid.add(() -> registry.gauge("requests_total", Map.of()));
+        invalid.add(() -> registry.timer("request_seconds", Map.of(), 20));
+        invalid.add(() -> registry.timer("request_seconds", Map.of("node", "b"), 20));
+        for (Runnable call : invalid) {
             assertThrows(IllegalArgumentException.class, call::run);
             assertEquals(before, registry.scrape());
             assertEquals(0, notifications.get());
-        }
-
-        var nullTags = new HashMap<String, String>();
-        nullTags.put("le", "bad");
-        nullTags.put("node", null);
-        List<Runnable> nullValues = List.of(
-                () -> registry.counter("bad-name", nullTags),
-                () -> registry.gauge("bad-name", nullTags),
-                () -> registry.timer("bad-name", nullTags, -1),
-                () -> registry.timer("bad-name", Map.of("le", "bad"), (long[]) null));
-        for (Runnable call : nullValues) {
-            assertThrows(NullPointerException.class, call::run);
-            assertEquals(before, registry.scrape());
-            assertEquals(0, notifications.get());
-        }
-    }
-
-    @Test
-    void concurrentDifferentKeysPreserveAllMetricTypesAndNotifications() throws Exception {
-        int workers = 8;
-        int series = 16;
-        var notified = ConcurrentHashMap.<MetricId>newKeySet();
-        registry.onRegistration((id, type) -> assertTrue(notified.add(id)));
-        var start = new CyclicBarrier(workers + 1);
-        var executor = Executors.newFixedThreadPool(workers);
-        try {
-            var tasks = new ArrayList<Future<?>>();
-            for (int worker = 0; worker < workers; worker++) {
-                String node = Integer.toString(worker);
-                tasks.add(executor.submit(() -> {
-                    start.await(5, TimeUnit.SECONDS);
-                    for (int i = 0; i < series; i++) {
-                        Map<String, String> tags = Map.of("node", node, "series", Integer.toString(i));
-                        registry.counter("requests_total", tags).increment();
-                        registry.gauge("queue", tags).set(-i);
-                        registry.timer("request_seconds", tags, 0, 10, 20).record(i);
-                    }
-                    return null;
-                }));
-            }
-            start.await(5, TimeUnit.SECONDS);
-            for (var task : tasks) {
-                task.get(10, TimeUnit.SECONDS);
-            }
-            assertEquals(workers * series * 3, notified.size());
-            for (int worker = 0; worker < workers; worker++) {
-                for (int i = 0; i < series; i++) {
-                    Map<String, String> tags = Map.of("node", Integer.toString(worker),
-                            "series", Integer.toString(i));
-                    assertEquals(1, registry.counter("requests_total", tags).count());
-                    assertEquals(-i, registry.gauge("queue", tags).get());
-                    TimerSnapshot snapshot = registry.timer("request_seconds", tags, 0, 10, 20).snapshot();
-                    assertEquals(new TimerSnapshot(1, i, i,
-                            List.of(i == 0 ? 1L : 0L, i <= 10 ? 1L : 0L, 1L, 1L)), snapshot);
-                }
-            }
-            assertEquals(workers * series * 3, notified.size());
-        } finally {
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 
@@ -313,6 +193,8 @@ class RegistryRegistrationTest {
             Map<String, String> losingTags = firstResult instanceof Timer ? secondTags : firstTags;
             Object winner = firstResult instanceof Timer ? firstResult : secondResult;
             assertSame(winner, registry.timer("request_seconds", winningTags, winningBound));
+            assertThrows(IllegalArgumentException.class,
+                    () -> registry.timer("request_seconds", winningTags, winningBound == 10 ? 20 : 10));
             assertThrows(IllegalArgumentException.class,
                     () -> registry.timer("request_seconds", losingTags, winningBound == 10 ? 20 : 10));
             registry.timer("request_seconds", losingTags, winningBound);

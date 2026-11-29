@@ -23,10 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(20)
 class ConcurrentScrapeTest {
 
+    private static final int RECORDS = 3_000;
+
     @Test
     void scrapesConsistentTimersWhileRegisteringAndUpdatingSeries() throws Exception {
         MetricsRegistry registry = new MetricsRegistryImpl();
-        int records = 3_000;
+        int records = RECORDS;
         int series = 64;
         var published = new AtomicInteger();
         var firstRegistration = new CountDownLatch(1);
@@ -103,6 +105,10 @@ class ConcurrentScrapeTest {
         }
         for (var sample : samples.entrySet()) {
             assertTrue(sample.getValue().matches("-?(0|[1-9][0-9]*)(\\.[0-9]+)?"), sample.toString());
+            if (sample.getKey().startsWith("queue{")) {
+                long value = Long.parseLong(sample.getValue());
+                assertTrue(value <= 0 && value >= 1 - RECORDS, sample.toString());
+            }
             if (sample.getKey().startsWith("request_seconds_count{")) {
                 String tags = sample.getKey().substring("request_seconds_count".length());
                 String bucketTags = tags.substring(0, tags.length() - 1) + ",le=\"";
